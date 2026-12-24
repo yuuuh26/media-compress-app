@@ -4,8 +4,8 @@
   "description": "端末内完結で画像を小さく圧縮するスマホ向けPWA",
   "lang": "ja",
   "display": "standalone",
-  "start_url": ".",
-  "scope": ".",
+  "start_url": "./",
+  "scope": "./",
   "theme_color": "#0f766e",
   "background_color": "#0b3b4f",
   "icons": [
@@ -28,5 +28,5 @@
       "purpose": "maskable"
     }
   ],
-  "id": "/media-compress-app/"
+  "id": "./"
 }

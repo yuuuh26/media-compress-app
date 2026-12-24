@@ -75,7 +75,7 @@
             <input id="targetMbInput" class="number-input" type="number" min="0.05" max="100" step="0.1" value="1" inputmode="decimal">
             <span class="unit-label">MB</span>
           </div>
-          <p class="field-hint">品質を自動調整し、収まらない場合は解像度も段階的に縮小します。</p>
+          <p class="field-hint">品質を自動調整し、収まらない場合は解像度も段階的に縮小します（1 MB＝1,000,000 B）。品質の自動調整は近似探索のため、結果は目標以下で最も目標に近い品質の目安です。すでに目標サイズ以下で同じ形式の画像は、再圧縮すると画質が下がることがあります。</p>
         </div>
 
         <div id="qualitySection" class="setting-group" hidden>
@@ -117,6 +117,10 @@
             </select>
           </div>
         </div>
+
+        <p class="field-hint conversion-notice">
+          変換のご注意: 位置情報などのEXIF情報は出力画像に引き継がれません。写真の向きは自動補正されますが、端末やブラウザによっては補正できない場合があります。アニメーションGIF・APNG・アニメーションWebPは先頭フレームの静止画になります。すでに目標サイズ以下でリサイズも不要な場合は、変換せず元ファイルをそのまま使うこともできます。ただし、その場合は位置情報などのEXIF情報が元ファイルに残ります。
+        </p>
       </section>
 
       <div class="action-bar">
@@ -148,13 +152,13 @@
           現在のバージョン（v1）は画像圧縮のみに対応しています。WebCodecs には MP4/WebM の muxer が含まれないため、v1 では動画圧縮を行いません。
         </p>
         <p class="video-desc">
-          下にこの端末のブラウザで動画エンコード API がどこまで利用できるかの実測結果を表示します。今後の対応方式（ネイティブ化など）を判断する材料として使用します。
+          下にこの端末のブラウザで動画エンコード API がどこまで利用できるかの対応照会結果を表示します。今後の対応方式（ネイティブ化など）を判断する材料として使用します。下の「対応」は設定への対応照会の結果です。実際の変換成功や処理速度を確認したものではありません。
         </p>
       </section>
 
       <section class="card video-probe-card">
         <div class="probe-card-header">
-          <h2 class="section-title">この端末の対応状況（実測）</h2>
+          <h2 class="section-title">この端末の対応状況（対応照会）</h2>
           <button id="reprobeBtn" class="btn btn-ghost btn-sm" type="button">再確認</button>
         </div>
         <div id="videoProbeResult" class="video-probe-result" aria-live="polite"></div>
@@ -169,7 +173,12 @@
       <button id="copyAppUrlBtn" class="btn btn-ghost btn-sm" type="button">コピー</button>
       <span id="copyAppUrlFeedback" class="copy-feedback" aria-live="polite"></span>
     </div>
-    <p class="app-credit">v1.0 ・ Made by YUU</p>
+    <div class="app-info-row">
+      <span class="app-info-label">オフライン状態</span>
+      <span id="offlineStatus" class="offline-status" aria-live="polite">オフライン準備を確認中…</span>
+    </div>
+    <p class="app-info-note">初回取得・更新・データ消去後の再取得には通信が必要です。</p>
+    <p class="app-credit">v1.5 ・ Made by YUU</p>
   </footer>
 
   <div id="previewModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="previewTitle" hidden>

@@ -52,6 +52,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -228,6 +232,12 @@ select {
   margin: 6px 0 0;
   font-size: 0.78rem;
   color: var(--muted);
+}
+
+.conversion-notice {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .segmented-control {
@@ -534,6 +544,21 @@ select {
   display: block;
 }
 
+.queue-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  text-align: center;
+  font-size: 0.62rem;
+  line-height: 1.2;
+  color: var(--muted);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 .queue-info {
   min-width: 0;
   flex: 1;
@@ -544,6 +569,14 @@ select {
   align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
+}
+
+.queue-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .queue-filename {
@@ -651,6 +684,10 @@ select {
   cursor: pointer;
 }
 
+.compare-strip-single {
+  grid-template-columns: 1fr;
+}
+
 .compare-pane {
   margin: 0;
   display: flex;
@@ -665,6 +702,13 @@ select {
   background: rgba(148, 163, 184, 0.12);
   border-radius: 6px;
   display: block;
+}
+
+.compare-pane .queue-thumb-placeholder {
+  height: 112px;
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 6px;
+  font-size: 0.78rem;
 }
 
 .compare-caption {
@@ -746,6 +790,12 @@ select {
   margin: 8px 0 0;
   font-size: 0.82rem;
   color: var(--text);
+}
+
+.probe-limitation-note {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 
 .probe-list {
@@ -927,6 +977,9 @@ select {
   font-size: 0.78rem;
   color: var(--muted);
 }
+.app-info-row + .app-info-row {
+  margin-top: 6px;
+}
 .app-info-label {
   font-weight: 700;
 }
@@ -938,6 +991,18 @@ select {
   font-size: 0.78rem;
   color: var(--muted);
   min-height: 1em;
+}
+.offline-status.is-ready {
+  color: var(--ok);
+  font-weight: 700;
+}
+.offline-status.is-not-ready {
+  color: var(--warn);
+}
+.app-info-note {
+  margin: 4px 0 0;
+  font-size: 0.74rem;
+  color: var(--muted);
 }
 .app-info .app-credit {
   padding: 10px 0 0;

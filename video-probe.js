@@ -32,6 +32,7 @@
   ];
 
   var MUXER_NOTICE = 'WebCodecs には MP4/WebM の muxer が含まれないため、v1 では動画圧縮を行いません。';
+  var PROBE_LIMITATION_NOTICE = 'この結果は設定への対応照会です。実際の変換成功や処理速度は確認していません。';
   var NO_WEBCODECS_MESSAGE = 'このブラウザでは WebCodecs が使えません';
 
   async function probeVideoCapabilities() {
@@ -43,6 +44,7 @@
         hasVideoEncoder: false,
         statusMessage: NO_WEBCODECS_MESSAGE,
         muxerNotice: MUXER_NOTICE,
+        limitationNotice: PROBE_LIMITATION_NOTICE,
         probeCondition: PROBE_CONFIG_BASE.width + '×' + PROBE_CONFIG_BASE.height + ' / ' +
           PROBE_CONFIG_BASE.framerate + 'fps / 2 Mbps',
         codecs: []
@@ -84,6 +86,7 @@
       hasVideoEncoder: true,
       statusMessage: 'VideoEncoder API を検出しました',
       muxerNotice: MUXER_NOTICE,
+      limitationNotice: PROBE_LIMITATION_NOTICE,
       probeCondition: PROBE_CONFIG_BASE.width + '×' + PROBE_CONFIG_BASE.height + ' / ' +
         PROBE_CONFIG_BASE.framerate + 'fps / 2 Mbps',
       codecs: results
@@ -127,10 +130,11 @@
     if (!report.hasVideoEncoder) {
       summaryBox.appendChild(createEl('p', 'probe-unavailable', report.statusMessage));
     } else {
-      summaryBox.appendChild(createEl('p', 'probe-condition', '測定条件: ' + report.probeCondition));
+      summaryBox.appendChild(createEl('p', 'probe-condition', '照会条件: ' + report.probeCondition));
     }
 
     summaryBox.appendChild(createEl('p', 'probe-muxer-note', report.muxerNotice));
+    summaryBox.appendChild(createEl('p', 'probe-limitation-note', report.limitationNotice));
     container.appendChild(summaryBox);
 
     if (report.hasVideoEncoder) {
@@ -170,6 +174,7 @@
   var api = {
     CODEC_TARGETS: CODEC_TARGETS,
     MUXER_NOTICE: MUXER_NOTICE,
+    PROBE_LIMITATION_NOTICE: PROBE_LIMITATION_NOTICE,
     NO_WEBCODECS_MESSAGE: NO_WEBCODECS_MESSAGE,
     probeVideoCapabilities: probeVideoCapabilities,
     renderProbe: renderProbe

@@ -18,10 +18,10 @@
   <polygon points="146,346 196,276 246,346" fill="#14b8a6"/>
   <!-- inward (shrinking) arrows at four corners -->
   <g stroke="#fbbf24" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none">
-    <polyline points="52,102 52,52 102,52"/>
-    <polyline points="410,52 460,52 460,102"/>
-    <polyline points="460,410 460,460 410,460"/>
-    <polyline points="102,460 52,460 52,410"/>
+    <polyline points="60,110 60,60 110,60"/>
+    <polyline points="402,60 452,60 452,110"/>
+    <polyline points="452,402 452,452 402,452"/>
+    <polyline points="110,452 60,452 60,402"/>
   </g>
   <g fill="#fbbf24">
     <polygon points="96,96 138,118 118,76"/>
