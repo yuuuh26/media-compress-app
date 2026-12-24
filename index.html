@@ -72,7 +72,7 @@
             <button type="button" class="preset-btn" data-preset-mb="10">10 MB</button>
           </div>
           <div class="number-input-row">
-            <input id="targetMbInput" class="number-input" type="number" min="0.05" max="100" step="0.1" value="1" inputmode="decimal">
+            <input id="targetMbInput" class="number-input" type="number" min="0.000001" step="any" value="1" inputmode="decimal">
             <span class="unit-label">MB</span>
           </div>
           <p class="field-hint">品質を自動調整し、収まらない場合は解像度も段階的に縮小します（1 MB＝1,000,000 B）。品質の自動調整は近似探索のため、結果は目標以下で最も目標に近い品質の目安です。すでに目標サイズ以下で同じ形式の画像は、再圧縮すると画質が下がることがあります。</p>
@@ -118,13 +118,31 @@
           </div>
         </div>
 
+        <div class="setting-group">
+          <label class="field-label" for="tonePresetSelect">色合い</label>
+          <select id="tonePresetSelect" class="select-input">
+            <option value="none" selected>なし</option>
+            <option value="bright">明るめ</option>
+            <option value="crisp">くっきり</option>
+            <option value="soft">やわらか</option>
+            <option value="vivid">鮮やか</option>
+          </select>
+          <p class="field-hint">全画像に同じ色合いを適用。結果は圧縮後に確認できます</p>
+          <p id="toneUnsupportedNote" class="field-hint field-hint-warn" hidden>このブラウザでは色合いを変更できません。色合いなしで圧縮できます</p>
+        </div>
+
         <p class="field-hint conversion-notice">
           変換のご注意: 位置情報などのEXIF情報は出力画像に引き継がれません。写真の向きは自動補正されますが、端末やブラウザによっては補正できない場合があります。アニメーションGIF・APNG・アニメーションWebPは先頭フレームの静止画になります。すでに目標サイズ以下でリサイズも不要な場合は、変換せず元ファイルをそのまま使うこともできます。ただし、その場合は位置情報などのEXIF情報が元ファイルに残ります。
         </p>
       </section>
 
       <div class="action-bar">
-        <button id="startBtn" class="btn btn-primary btn-lg" type="button" disabled>処理を開始</button>
+        <div class="action-primary-row">
+          <button id="startBtn" class="btn btn-primary btn-lg" type="button" disabled>処理を開始</button>
+          <button id="compareBtn" class="btn btn-secondary btn-lg" type="button" disabled>5パターンを比較</button>
+        </div>
+        <p id="compareHint" class="field-hint compare-hint">画像を1枚選んでください</p>
+        <p id="comparePreNotice" class="field-hint compare-pre-notice">品質は候補ごとに固定。最大長辺は設定値以下。保存すると選んだ条件が次の圧縮設定になります</p>
         <div class="action-subrow">
           <button id="saveAllBtn" class="btn btn-secondary" type="button" hidden disabled>まとめて保存</button>
           <button id="clearAllBtn" class="btn btn-ghost" type="button" disabled>一覧をクリア</button>
@@ -135,6 +153,22 @@
         <span id="noticeText" class="notice-text"></span>
         <button id="noticeCloseBtn" class="notice-close" type="button" aria-label="通知を閉じる">×</button>
       </div>
+
+      <section id="comparisonSection" class="card comparison-section" aria-label="圧縮パターン比較" hidden>
+        <div class="comparison-header">
+          <div class="comparison-header-text">
+            <h2 class="section-title">圧縮パターン比較</h2>
+            <p id="comparisonStatusText" class="comparison-status-text" role="status" aria-live="polite"></p>
+          </div>
+          <div class="comparison-header-actions">
+            <button id="comparisonAbortBtn" class="btn btn-danger-ghost btn-sm" type="button" hidden>中止</button>
+            <button id="comparisonCloseBtn" class="btn btn-ghost btn-sm" type="button" hidden>比較を閉じる</button>
+          </div>
+        </div>
+        <div id="comparisonOriginalBox" class="comparison-original-box"></div>
+        <div id="comparisonIssues" class="comparison-issues" role="status" aria-live="polite" hidden></div>
+        <div id="comparisonGrid" class="comparison-grid"></div>
+      </section>
 
       <section class="queue-section" aria-label="処理キュー">
         <div class="queue-section-header">
@@ -149,7 +183,7 @@
       <section class="card video-stub-card">
         <h2 class="section-title">動画圧縮は今後対応予定です</h2>
         <p class="video-desc">
-          現在のバージョン（v1）は画像圧縮のみに対応しています。WebCodecs には MP4/WebM の muxer が含まれないため、v1 では動画圧縮を行いません。
+          現在は画像圧縮のみに対応しています。WebCodecs には MP4/WebM の muxer が含まれないため、現在は動画圧縮を行いません。
         </p>
         <p class="video-desc">
           下にこの端末のブラウザで動画エンコード API がどこまで利用できるかの対応照会結果を表示します。今後の対応方式（ネイティブ化など）を判断する材料として使用します。下の「対応」は設定への対応照会の結果です。実際の変換成功や処理速度を確認したものではありません。
@@ -178,7 +212,7 @@
       <span id="offlineStatus" class="offline-status" aria-live="polite">オフライン準備を確認中…</span>
     </div>
     <p class="app-info-note">初回取得・更新・データ消去後の再取得には通信が必要です。</p>
-    <p class="app-credit">v1.5 ・ Made by YUU</p>
+    <p class="app-credit">v2.1 ・ Made by YUU</p>
   </footer>
 
   <div id="previewModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="previewTitle" hidden>
@@ -195,7 +229,16 @@
         <button type="button" class="preview-mode-btn" data-preview-mode="before">圧縮前</button>
         <button type="button" class="preview-mode-btn" data-preview-mode="after">圧縮後</button>
       </div>
+      <div id="previewPatternNav" class="preview-pattern-nav" hidden>
+        <button id="previewPrevPatternBtn" class="btn btn-ghost btn-sm" type="button">前の候補</button>
+        <span id="previewPatternCounter" class="preview-pattern-counter"></span>
+        <button id="previewNextPatternBtn" class="btn btn-ghost btn-sm" type="button">次の候補</button>
+      </div>
+      <p id="previewNotice" class="preview-notice" hidden></p>
       <div id="previewStage" class="preview-stage"></div>
+      <div id="previewPatternActions" class="preview-pattern-actions" hidden>
+        <button id="previewAdoptBtn" class="btn btn-primary btn-sm" type="button">これで保存</button>
+      </div>
     </div>
   </div>
 

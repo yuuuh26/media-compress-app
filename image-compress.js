@@ -17,7 +17,40 @@
     GIF_ANIM_MAX_BYTES: 32 * 1024 * 1024,
     DEFAULT_FORMAT: 'image/webp',
     DEFAULT_QUALITY_PERCENT: 80,
-    DEFAULT_TARGET_MB: 1
+    DEFAULT_TARGET_MB: 1,
+    DEFAULT_TONE_PRESET: 'none',
+    MAX_COMPARE_RETAINED_BYTES: 50000000,
+    SHARPEN_MAX_PIXELS: 6000000,
+    SHARPEN_MIN_EDGE: 3,
+    SHARPEN_YIELD_ROWS: 128
+  };
+
+  var TONE_PRESETS = Object.freeze({
+    none: Object.freeze({ id: 'none', label: 'なし', brightness: 1.00, contrast: 1.00, saturate: 1.00, sharpen: false }),
+    bright: Object.freeze({ id: 'bright', label: '明るめ', brightness: 1.06, contrast: 1.00, saturate: 1.01, sharpen: false }),
+    crisp: Object.freeze({ id: 'crisp', label: 'くっきり', brightness: 1.00, contrast: 1.06, saturate: 1.03, sharpen: true }),
+    soft: Object.freeze({ id: 'soft', label: 'やわらか', brightness: 1.03, contrast: 0.95, saturate: 0.97, sharpen: false }),
+    vivid: Object.freeze({ id: 'vivid', label: '鮮やか', brightness: 1.00, contrast: 1.02, saturate: 1.08, sharpen: false })
+  });
+
+  var TONE_PRESET_ORDER = Object.freeze(['none', 'bright', 'crisp', 'soft', 'vivid']);
+
+  var PATTERN_DEFINITIONS = Object.freeze({
+    high: Object.freeze({ id: 'high', label: '高画質', mode: 'quality', qualityPercent: 95, quality: 0.95, maxLongEdge: 3840 }),
+    standard: Object.freeze({ id: 'standard', label: '標準', mode: 'quality', qualityPercent: 80, quality: 0.80, maxLongEdge: 2560 }),
+    light: Object.freeze({ id: 'light', label: '軽量', mode: 'quality', qualityPercent: 65, quality: 0.65, maxLongEdge: 1920 }),
+    small: Object.freeze({ id: 'small', label: '最小', mode: 'quality', qualityPercent: 50, quality: 0.50, maxLongEdge: 1280 }),
+    target: Object.freeze({ id: 'target', label: '目標サイズ', mode: 'target', qualityPercent: null, quality: null, maxLongEdge: 3840 })
+  });
+
+  var PATTERN_DISPLAY_ORDER = Object.freeze(['high', 'standard', 'light', 'small', 'target']);
+  var PATTERN_EXECUTION_ORDER = Object.freeze(['target', 'small', 'light', 'standard', 'high']);
+
+  var filterSupportCache = {
+    checked: false,
+    supported: false,
+    doc: null,
+    createElement: null
   };
 
   var VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|3g2|mpeg|mpg|ogv|ts|mts|wmv|flv)$/i;
@@ -57,6 +90,426 @@
 
   function roundQuality(q) {
     return Math.round(q * 10000) / 10000;
+  }
+
+  function createAbortError() {
+    var err = new Error('処理が中止されました');
+    err.name = 'AbortError';
+    err.code = 'ABORTED';
+    return err;
+  }
+
+  function yieldToEventLoop() {
+    return new Promise(function (resolve) {
+      if (typeof setTimeout === 'function') {
+        setTimeout(resolve, 0);
+      } else {
+        Promise.resolve().then(resolve);
+      }
+    });
+  }
+
+  function normalizeTonePreset(id) {
+    if (id === undefined) {
+      return CONSTANTS.DEFAULT_TONE_PRESET;
+    }
+    if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(TONE_PRESETS, id)) {
+      return id;
+    }
+    var err = new Error('指定された色合いプリセットは無効です');
+    err.code = 'INVALID_TONE_PRESET';
+    throw err;
+  }
+
+  function buildToneFilter(id) {
+    var presetId = normalizeTonePreset(id);
+    if (presetId === 'none') {
+      return 'none';
+    }
+    var preset = TONE_PRESETS[presetId];
+    return 'brightness(' + preset.brightness.toFixed(2) + ') ' +
+      'contrast(' + preset.contrast.toFixed(2) + ') ' +
+      'saturate(' + preset.saturate.toFixed(2) + ')';
+  }
+
+  function parseFilterFunctions(str) {
+    if (typeof str !== 'string') {
+      return null;
+    }
+    var trimmed = str.trim();
+    if (trimmed === '' || trimmed.toLowerCase() === 'none') {
+      return null;
+    }
+    var re = /([a-zA-Z-]+)\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(%?)\s*\)/g;
+    var funcs = [];
+    var lastIndex = 0;
+    var match;
+    while ((match = re.exec(trimmed)) !== null) {
+      var between = trimmed.slice(lastIndex, match.index);
+      if (between.trim() !== '') {
+        return null;
+      }
+      var num = Number(match[2]);
+      if (!Number.isFinite(num)) {
+        return null;
+      }
+      if (match[3] === '%') {
+        num = num / 100;
+      }
+      funcs.push({
+        name: match[1].toLowerCase(),
+        value: num
+      });
+      lastIndex = re.lastIndex;
+    }
+    if (trimmed.slice(lastIndex).trim() !== '') {
+      return null;
+    }
+    return funcs.length > 0 ? funcs : null;
+  }
+
+  function matchesExpectedFilterSequence(readback, expected) {
+    var parsed = parseFilterFunctions(readback);
+    if (!parsed || !Array.isArray(expected) || parsed.length !== expected.length) {
+      return false;
+    }
+    var EPSILON = 1e-4;
+    for (var i = 0; i < expected.length; i += 1) {
+      if (parsed[i].name !== expected[i].name) {
+        return false;
+      }
+      if (Math.abs(parsed[i].value - expected[i].value) > EPSILON) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function matchesExpectedToneFilter(readback, tonePreset) {
+    var presetId = normalizeTonePreset(tonePreset);
+    if (presetId === 'none') {
+      return typeof readback === 'string' && readback.trim().toLowerCase() === 'none';
+    }
+    var preset = TONE_PRESETS[presetId];
+    return matchesExpectedFilterSequence(readback, [
+      { name: 'brightness', value: preset.brightness },
+      { name: 'contrast', value: preset.contrast },
+      { name: 'saturate', value: preset.saturate }
+    ]);
+  }
+
+  function detectCanvasFilterSupport() {
+    var supported = false;
+    var doc = typeof document !== 'undefined' ? document : null;
+    var createElFn = doc && typeof doc.createElement === 'function' ? doc.createElement : null;
+
+    if (!doc || !createElFn) {
+      filterSupportCache.checked = true;
+      filterSupportCache.supported = false;
+      filterSupportCache.doc = doc;
+      filterSupportCache.createElement = createElFn;
+      return false;
+    }
+
+    var inCanvas = null;
+    var outCanvas = null;
+    try {
+      inCanvas = doc.createElement('canvas');
+      outCanvas = doc.createElement('canvas');
+      inCanvas.width = 1;
+      inCanvas.height = 1;
+      outCanvas.width = 1;
+      outCanvas.height = 1;
+
+      var inCtx = inCanvas.getContext('2d');
+      var outCtx = outCanvas.getContext('2d');
+      if (!inCtx || !outCtx || !('filter' in outCtx)) {
+        supported = false;
+      } else {
+        var checkOk = true;
+
+        outCtx.filter = 'none';
+        outCtx.filter = 'brightness(0.5)';
+        var halfReadback = outCtx.filter;
+        if (!matchesExpectedFilterSequence(halfReadback, [{ name: 'brightness', value: 0.5 }])) {
+          checkOk = false;
+        }
+
+        if (checkOk) {
+          for (var i = 0; i < TONE_PRESET_ORDER.length; i += 1) {
+            var pid = TONE_PRESET_ORDER[i];
+            if (pid === 'none') continue;
+            outCtx.filter = 'none';
+            outCtx.filter = buildToneFilter(pid);
+            var rb = outCtx.filter;
+            if (!matchesExpectedToneFilter(rb, pid)) {
+              checkOk = false;
+              break;
+            }
+          }
+        }
+
+        if (checkOk) {
+          inCtx.fillStyle = '#ffffff';
+          inCtx.fillRect(0, 0, 1, 1);
+
+          outCtx.filter = 'none';
+          outCtx.clearRect(0, 0, 1, 1);
+          outCtx.filter = 'brightness(0.5)';
+          outCtx.drawImage(inCanvas, 0, 0, 1, 1);
+          outCtx.filter = 'none';
+
+          var imgData = outCtx.getImageData(0, 0, 1, 1);
+          var px = imgData && imgData.data;
+          if (
+            px && px.length >= 4 &&
+            px[0] >= 120 && px[0] <= 136 &&
+            px[1] >= 120 && px[1] <= 136 &&
+            px[2] >= 120 && px[2] <= 136 &&
+            px[3] === 255
+          ) {
+            supported = true;
+          }
+        }
+      }
+    } catch (err) {
+      supported = false;
+    } finally {
+      if (inCanvas) {
+        inCanvas.width = 0;
+        inCanvas.height = 0;
+      }
+      if (outCanvas) {
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
+    }
+
+    filterSupportCache.checked = true;
+    filterSupportCache.supported = supported;
+    filterSupportCache.doc = doc;
+    filterSupportCache.createElement = createElFn;
+    return supported;
+  }
+
+  function ensureCanvasFilterSupport() {
+    var doc = typeof document !== 'undefined' ? document : null;
+    var createElFn = doc && typeof doc.createElement === 'function' ? doc.createElement : null;
+    if (
+      filterSupportCache.checked &&
+      filterSupportCache.doc === doc &&
+      filterSupportCache.createElement === createElFn
+    ) {
+      return filterSupportCache.supported;
+    }
+    return detectCanvasFilterSupport();
+  }
+
+  function resolveSharpenStatus(tonePreset, width, height) {
+    var presetId = normalizeTonePreset(tonePreset);
+    if (presetId !== 'crisp') {
+      return 'off';
+    }
+    var w = Number(width) || 0;
+    var h = Number(height) || 0;
+    if (w * h > CONSTANTS.SHARPEN_MAX_PIXELS) {
+      return 'pixel-limit';
+    }
+    if (w < CONSTANTS.SHARPEN_MIN_EDGE || h < CONSTANTS.SHARPEN_MIN_EDGE) {
+      return 'too-small';
+    }
+    return 'applied';
+  }
+
+  function sharpenRgbaData(data, width, height) {
+    var w = Math.floor(Number(width) || 0);
+    var h = Math.floor(Number(height) || 0);
+    if (!data || w < 3 || h < 3 || data.length < w * h * 4) {
+      return data;
+    }
+
+    var rowBytes = w * 4;
+    var prevRow = new Uint8ClampedArray(rowBytes);
+    var currRow = new Uint8ClampedArray(rowBytes);
+    var nextRow = new Uint8ClampedArray(rowBytes);
+
+    prevRow.set(data.subarray(0, rowBytes));
+    currRow.set(data.subarray(rowBytes, rowBytes * 2));
+    nextRow.set(data.subarray(rowBytes * 2, rowBytes * 3));
+
+    for (var y = 1; y < h - 1; y += 1) {
+      var rowOffset = y * rowBytes;
+      for (var x = 1; x < w - 1; x += 1) {
+        var idx = x * 4;
+        if (
+          currRow[idx + 3] < 255 ||
+          prevRow[idx + 3] < 255 ||
+          nextRow[idx + 3] < 255 ||
+          currRow[idx - 1] < 255 ||
+          currRow[idx + 7] < 255
+        ) {
+          continue;
+        }
+        for (var c = 0; c < 3; c += 1) {
+          var v = Math.round(
+            (24 * currRow[idx + c] - prevRow[idx + c] - nextRow[idx + c] - currRow[idx - 4 + c] - currRow[idx + 4 + c]) / 20
+          );
+          data[rowOffset + idx + c] = v < 0 ? 0 : (v > 255 ? 255 : v);
+        }
+      }
+
+      if (y + 1 < h - 1) {
+        var recycled = prevRow;
+        prevRow = currRow;
+        currRow = nextRow;
+        nextRow = recycled;
+        var nextOffset = (y + 2) * rowBytes;
+        nextRow.set(data.subarray(nextOffset, nextOffset + rowBytes));
+      }
+    }
+
+    prevRow = null;
+    currRow = null;
+    nextRow = null;
+    return data;
+  }
+
+  async function sharpenRgbaDataAsync(data, width, height, opts) {
+    var options = opts || {};
+    var yieldRows = Number(options.yieldRows) || 0;
+    var signal = options.signal || null;
+
+    if (yieldRows <= 0) {
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
+      return sharpenRgbaData(data, width, height);
+    }
+
+    var w = Math.floor(Number(width) || 0);
+    var h = Math.floor(Number(height) || 0);
+    if (!data || w < 3 || h < 3 || data.length < w * h * 4) {
+      return data;
+    }
+
+    var rowBytes = w * 4;
+    var prevRow = new Uint8ClampedArray(rowBytes);
+    var currRow = new Uint8ClampedArray(rowBytes);
+    var nextRow = new Uint8ClampedArray(rowBytes);
+
+    prevRow.set(data.subarray(0, rowBytes));
+    currRow.set(data.subarray(rowBytes, rowBytes * 2));
+    nextRow.set(data.subarray(rowBytes * 2, rowBytes * 3));
+
+    var processedRows = 0;
+    try {
+      for (var y = 1; y < h - 1; y += 1) {
+        var rowOffset = y * rowBytes;
+        for (var x = 1; x < w - 1; x += 1) {
+          var idx = x * 4;
+          if (
+            currRow[idx + 3] < 255 ||
+            prevRow[idx + 3] < 255 ||
+            nextRow[idx + 3] < 255 ||
+            currRow[idx - 1] < 255 ||
+            currRow[idx + 7] < 255
+          ) {
+            continue;
+          }
+          for (var c = 0; c < 3; c += 1) {
+            var v = Math.round(
+              (24 * currRow[idx + c] - prevRow[idx + c] - nextRow[idx + c] - currRow[idx - 4 + c] - currRow[idx + 4 + c]) / 20
+            );
+            data[rowOffset + idx + c] = v < 0 ? 0 : (v > 255 ? 255 : v);
+          }
+        }
+
+        if (y + 1 < h - 1) {
+          var recycled = prevRow;
+          prevRow = currRow;
+          currRow = nextRow;
+          nextRow = recycled;
+          var nextOffset = (y + 2) * rowBytes;
+          nextRow.set(data.subarray(nextOffset, nextOffset + rowBytes));
+        }
+
+        processedRows += 1;
+        if (processedRows % yieldRows === 0) {
+          await yieldToEventLoop();
+          if (signal && signal.aborted) {
+            throw createAbortError();
+          }
+        }
+      }
+    } finally {
+      prevRow = null;
+      currRow = null;
+      nextRow = null;
+    }
+
+    return data;
+  }
+
+  function buildPatternSpecs(settings) {
+    var s = settings || {};
+    var mode = s.mode === 'quality' ? 'quality' : 'target';
+    var format = s.format === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+    var tonePreset = normalizeTonePreset(s.tonePreset);
+    var uiLongEdge = Number(s.maxLongEdge);
+    if (!Number.isFinite(uiLongEdge) || uiLongEdge < 0) {
+      uiLongEdge = 0;
+    }
+
+    var ids = mode === 'target'
+      ? ['high', 'standard', 'light', 'small', 'target']
+      : ['high', 'standard', 'light', 'small'];
+
+    var specs = [];
+    for (var i = 0; i < ids.length; i += 1) {
+      var def = PATTERN_DEFINITIONS[ids[i]];
+      var effectiveMaxLongEdge = uiLongEdge === 0
+        ? def.maxLongEdge
+        : Math.min(uiLongEdge, def.maxLongEdge);
+
+      var specSettings;
+      if (def.mode === 'target') {
+        specSettings = {
+          mode: 'target',
+          targetMB: s.targetMB,
+          maxLongEdge: effectiveMaxLongEdge,
+          format: format,
+          tonePreset: tonePreset
+        };
+      } else {
+        specSettings = {
+          mode: 'quality',
+          qualityPercent: def.qualityPercent,
+          maxLongEdge: effectiveMaxLongEdge,
+          format: format,
+          tonePreset: tonePreset
+        };
+      }
+
+      specs.push({
+        id: def.id,
+        label: def.label,
+        mode: def.mode,
+        qualityPercent: def.qualityPercent,
+        quality: def.quality,
+        targetMB: def.mode === 'target' ? s.targetMB : undefined,
+        patternMaxLongEdge: def.maxLongEdge,
+        maxLongEdge: effectiveMaxLongEdge,
+        format: format,
+        tonePreset: tonePreset,
+        settings: specSettings
+      });
+    }
+
+    return specs;
+  }
+
+  function makePatternDedupKey(width, height, quality, format, tonePreset, sharpenStatus) {
+    return width + 'x' + height + '|' + roundQuality(quality) + '|' + format + '|' + tonePreset + '|' + sharpenStatus;
   }
 
   function mbToBytes(mb) {
@@ -960,7 +1413,10 @@
     };
   }
 
-  async function inspectFile(file) {
+  async function inspectFile(file, signal) {
+    if (signal && signal.aborted) {
+      throw createAbortError();
+    }
     if (!file) {
       return {
         kind: 'unknown',
@@ -991,7 +1447,14 @@
     try {
       headBytes = await readSliceBytes(file, 0, CONSTANTS.HEADER_PROBE_BYTES);
     } catch (err) {
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
       headBytes = null;
+    }
+
+    if (signal && signal.aborted) {
+      throw createAbortError();
     }
 
     var format = (headBytes && headBytes.length > 0) ? sniffFormatFromBytes(headBytes) : 'unknown';
@@ -1040,7 +1503,13 @@
     // AVIF / HEIC / HEIF には寸法取得分岐がないため、結果として寸法不明（dimensionUnknown=true）となり安全のため一律スキップされる（意図した仕様）。
     var probed = (headBytes && headBytes.length > 0) ? probeImageSizeFromBytes(headBytes) : null;
     if (!probed && format === 'jpeg') {
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
       probed = await probeJpegSizeAsync(file);
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
     }
     var width = probed ? probed.width : null;
     var height = probed ? probed.height : null;
@@ -1060,7 +1529,13 @@
 
     var animated = false;
     if (!rejectReason && (format === 'gif' || format === 'png' || format === 'webp')) {
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
       animated = await probeAnimated(file);
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
     }
 
     return {
@@ -1074,19 +1549,46 @@
     };
   }
 
-  async function makeThumbnail(file, maxEdge) {
+  async function makeThumbnail(file, maxEdge, optionsOrSignal) {
+    var signal = null;
+    var edgeParam = maxEdge;
+    if (maxEdge && typeof maxEdge === 'object') {
+      if ('aborted' in maxEdge) {
+        signal = maxEdge;
+      } else if (maxEdge.signal) {
+        signal = maxEdge.signal;
+      }
+      edgeParam = maxEdge.maxEdge;
+    } else if (optionsOrSignal && typeof optionsOrSignal === 'object') {
+      if ('aborted' in optionsOrSignal) {
+        signal = optionsOrSignal;
+      } else if (optionsOrSignal.signal) {
+        signal = optionsOrSignal.signal;
+      }
+    }
+
+    function isAborted(err) {
+      return Boolean(
+        (signal && signal.aborted) ||
+        (err && (err.name === 'AbortError' || err.code === 'ABORTED'))
+      );
+    }
+
+    if (isAborted()) {
+      return null;
+    }
     if (!file || typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
       return null;
     }
 
-    var limit = Number(maxEdge) > 0 ? Math.round(Number(maxEdge)) : CONSTANTS.THUMB_MAX_EDGE;
+    var limit = Number(edgeParam) > 0 ? Math.round(Number(edgeParam)) : CONSTANTS.THUMB_MAX_EDGE;
     var fileSize = typeof file.size === 'number' ? file.size : 0;
     if (fileSize <= 0 || fileSize > CONSTANTS.MAX_FILE_BYTES) {
       return null;
     }
 
     var probed = await probeImageSize(file);
-    if (!probed) {
+    if (isAborted() || !probed) {
       return null;
     }
     var preCheck = checkLimits({ fileBytes: fileSize, width: probed.width, height: probed.height });
@@ -1097,6 +1599,9 @@
     var bitmap = null;
     try {
       if (Math.max(probed.width, probed.height) > limit) {
+        if (isAborted()) {
+          return null;
+        }
         var resizeOpts = {
           imageOrientation: 'from-image',
           resizeQuality: 'medium'
@@ -1109,15 +1614,30 @@
         try {
           bitmap = await createImageBitmap(file, resizeOpts);
         } catch (resizeErr) {
+          if (isAborted(resizeErr)) {
+            return null;
+          }
           bitmap = null;
+        }
+        if (isAborted()) {
+          return null;
         }
       }
 
       if (!bitmap) {
+        if (isAborted()) {
+          return null;
+        }
         try {
           bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
         } catch (orientErr) {
+          if (isAborted(orientErr)) {
+            return null;
+          }
           bitmap = await createImageBitmap(file);
+        }
+        if (isAborted()) {
+          return null;
         }
       }
 
@@ -1127,6 +1647,10 @@
 
       var postCheck = checkLimits({ fileBytes: fileSize, width: bitmap.width, height: bitmap.height });
       if (postCheck.exceeded) {
+        return null;
+      }
+
+      if (isAborted()) {
         return null;
       }
 
@@ -1144,18 +1668,34 @@
         ctx.clearRect(0, 0, finalDims.width, finalDims.height);
         ctx.drawImage(bitmap, 0, 0, finalDims.width, finalDims.height);
 
+        if (isAborted()) {
+          return null;
+        }
+
         var thumbBlob = null;
         try {
           thumbBlob = await canvasToBlob(canvas, 'image/webp', 0.75);
         } catch (webpErr) {
+          if (isAborted(webpErr)) {
+            return null;
+          }
           thumbBlob = null;
+        }
+        if (isAborted()) {
+          return null;
         }
         if (!thumbBlob || thumbBlob.size === 0) {
           try {
             thumbBlob = await canvasToBlob(canvas, 'image/jpeg', 0.75);
           } catch (jpegErr) {
+            if (isAborted(jpegErr)) {
+              return null;
+            }
             thumbBlob = null;
           }
+        }
+        if (isAborted()) {
+          return null;
         }
         return (thumbBlob && thumbBlob.size > 0) ? thumbBlob : null;
       } finally {
@@ -1166,7 +1706,11 @@
       return null;
     } finally {
       if (bitmap && typeof bitmap.close === 'function') {
-        bitmap.close();
+        try {
+          bitmap.close();
+        } catch (closeErr) {
+          // ignore close errors
+        }
       }
     }
   }
@@ -1189,6 +1733,7 @@
     var scaleFactor = typeof opts.scaleFactor === 'number' ? opts.scaleFactor : CONSTANTS.SCALE_FACTOR;
     var maxScaleSteps = typeof opts.maxScaleSteps === 'number' ? opts.maxScaleSteps : CONSTANTS.MAX_SCALE_STEPS;
     var minLongEdge = typeof opts.minLongEdge === 'number' ? opts.minLongEdge : CONSTANTS.MIN_LONG_EDGE;
+    var signal = opts.signal || null;
 
     var curW = Math.max(1, Math.round(Number(params.initialWidth) || 1));
     var curH = Math.max(1, Math.round(Number(params.initialHeight) || 1));
@@ -1197,16 +1742,37 @@
     var totalAttempts = 0;
     var executedScaleSteps = 0;
 
-    function recordAttempt(res, step) {
+    function recordUnreached(res, step) {
       totalAttempts += 1;
       executedScaleSteps = step;
       if (!smallestAttempt || res.size < smallestAttempt.size) {
         smallestAttempt = res;
       }
-      return res;
+    }
+
+    function buildReturn(chosen, reached) {
+      var out = {
+        blob: chosen ? chosen.blob : null,
+        size: chosen ? chosen.size : 0,
+        width: chosen ? chosen.width : curW,
+        height: chosen ? chosen.height : curH,
+        quality: chosen ? chosen.quality : qMin,
+        mimeType: chosen ? chosen.mimeType : CONSTANTS.DEFAULT_FORMAT,
+        reachedTarget: reached,
+        scaleStepsUsed: executedScaleSteps,
+        attempts: totalAttempts
+      };
+      if (chosen && chosen.notRetainable) {
+        out.notRetainable = true;
+      }
+      return out;
     }
 
     for (var scaleStep = 0; scaleStep <= maxScaleSteps; scaleStep += 1) {
+      if (signal && signal.aborted) {
+        smallestAttempt = null;
+        throw createAbortError();
+      }
       if (scaleStep > 0) {
         var curLong = Math.max(curW, curH);
         if (curLong <= minLongEdge) {
@@ -1237,39 +1803,53 @@
 
       var evalCount = 0;
 
-      var maxRes = recordAttempt(await encodeAt(curW, curH, roundQuality(qMax)), scaleStep);
+      var maxRes = await encodeAt(curW, curH, roundQuality(qMax));
       evalCount += 1;
       if (maxRes.size <= targetBytes) {
-        return {
-          blob: maxRes.blob,
-          size: maxRes.size,
-          width: maxRes.width,
-          height: maxRes.height,
-          quality: maxRes.quality,
-          mimeType: maxRes.mimeType,
-          reachedTarget: true,
-          scaleStepsUsed: executedScaleSteps,
-          attempts: totalAttempts
-        };
+        totalAttempts += 1;
+        executedScaleSteps = scaleStep;
+        smallestAttempt = null;
+        var maxWinner = maxRes;
+        maxRes = null;
+        return buildReturn(maxWinner, true);
       }
+      recordUnreached(maxRes, scaleStep);
+      maxRes = null;
 
       if (evalCount >= maxQualitySteps) {
         continue;
       }
 
-      var minRes = recordAttempt(await encodeAt(curW, curH, roundQuality(qMin)), scaleStep);
+      if (signal && signal.aborted) {
+        smallestAttempt = null;
+        throw createAbortError();
+      }
+
+      var minRes = await encodeAt(curW, curH, roundQuality(qMin));
       evalCount += 1;
       if (minRes.size > targetBytes) {
+        recordUnreached(minRes, scaleStep);
+        minRes = null;
         continue;
       }
 
+      totalAttempts += 1;
+      executedScaleSteps = scaleStep;
+      smallestAttempt = null;
       var bestFit = minRes;
+      minRes = null;
       var low = qMin;
       var high = qMax;
 
       while (evalCount < maxQualitySteps) {
+        if (signal && signal.aborted) {
+          bestFit = null;
+          throw createAbortError();
+        }
         var mid = roundQuality((low + high) / 2);
-        var midRes = recordAttempt(await encodeAt(curW, curH, mid), scaleStep);
+        var midRes = await encodeAt(curW, curH, mid);
+        totalAttempts += 1;
+        executedScaleSteps = scaleStep;
         evalCount += 1;
 
         if (midRes.size <= targetBytes) {
@@ -1278,44 +1858,60 @@
         } else {
           high = mid;
         }
+        midRes = null;
       }
 
-      return {
-        blob: bestFit.blob,
-        size: bestFit.size,
-        width: bestFit.width,
-        height: bestFit.height,
-        quality: bestFit.quality,
-        mimeType: bestFit.mimeType,
-        reachedTarget: true,
-        scaleStepsUsed: executedScaleSteps,
-        attempts: totalAttempts
-      };
+      var finalFit = bestFit;
+      bestFit = null;
+      return buildReturn(finalFit, true);
     }
 
-    return {
-      blob: smallestAttempt ? smallestAttempt.blob : null,
-      size: smallestAttempt ? smallestAttempt.size : 0,
-      width: smallestAttempt ? smallestAttempt.width : curW,
-      height: smallestAttempt ? smallestAttempt.height : curH,
-      quality: smallestAttempt ? smallestAttempt.quality : qMin,
-      mimeType: smallestAttempt ? smallestAttempt.mimeType : CONSTANTS.DEFAULT_FORMAT,
-      reachedTarget: false,
-      scaleStepsUsed: executedScaleSteps,
-      attempts: totalAttempts
-    };
+    var finalSmallest = smallestAttempt;
+    smallestAttempt = null;
+    return buildReturn(finalSmallest, false);
   }
 
-  async function decodeImageBitmap(file, sniffedFormat) {
+  async function decodeImageBitmap(file, sniffedFormat, signal) {
+    if (signal && signal.aborted) {
+      throw createAbortError();
+    }
     if (typeof createImageBitmap !== 'function') {
       throw new Error('このブラウザは createImageBitmap に対応していません');
     }
     try {
-      return await createImageBitmap(file, { imageOrientation: 'from-image' });
+      var bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      if (signal && signal.aborted) {
+        if (bmp && typeof bmp.close === 'function') {
+          try {
+            bmp.close();
+          } catch (closeErr) {
+            // ignore close errors
+          }
+        }
+        throw createAbortError();
+      }
+      return bmp;
     } catch (err) {
+      if ((signal && signal.aborted) || (err && (err.name === 'AbortError' || err.code === 'ABORTED'))) {
+        throw createAbortError();
+      }
       try {
-        return await createImageBitmap(file);
+        var fallbackBmp = await createImageBitmap(file);
+        if (signal && signal.aborted) {
+          if (fallbackBmp && typeof fallbackBmp.close === 'function') {
+            try {
+              fallbackBmp.close();
+            } catch (fallbackCloseErr) {
+              // ignore close errors
+            }
+          }
+          throw createAbortError();
+        }
+        return fallbackBmp;
       } catch (fallbackErr) {
+        if ((signal && signal.aborted) || (fallbackErr && (fallbackErr.name === 'AbortError' || fallbackErr.code === 'ABORTED'))) {
+          throw createAbortError();
+        }
         if (sniffedFormat === 'heic' || sniffedFormat === 'heif') {
           throw new Error('HEIC/HEIF画像を読み込めませんでした（ブラウザ非対応の形式の可能性があります）');
         }
@@ -1330,7 +1926,9 @@
         canvas.toBlob(
           function (blob) {
             if (!blob) {
-              reject(new Error('画像の書き出しに失敗しました（メモリ不足の可能性があります）'));
+              var nullErr = new Error('画像の書き出しに失敗しました（メモリ不足の可能性があります）');
+              nullErr.code = 'BLOB_NULL';
+              reject(nullErr);
               return;
             }
             resolve(blob);
@@ -1339,29 +1937,377 @@
           quality
         );
       } catch (err) {
-        reject(new Error('画像の書き出し中にエラーが発生しました'));
+        var writeErr = new Error('画像の書き出し中にエラーが発生しました');
+        writeErr.code = 'TO_BLOB_ERROR';
+        reject(writeErr);
       }
     });
   }
 
-  async function compressImage(file, options) {
+  function formatCompressionResult(params) {
+    var file = params.file;
+    var inspected = params.inspected;
+    var origWidth = params.origWidth;
+    var origHeight = params.origHeight;
+    var format = params.format;
+    var tonePreset = params.tonePreset;
+    var mode = params.mode;
+    var targetBytes = params.targetBytes;
+    var encoded = params.encoded;
+    var sharpenStatus = resolveSharpenStatus(tonePreset, encoded.width, encoded.height);
+
+    return {
+      blob: encoded.blob,
+      fileName: buildOutputFileName(file.name, encoded.mimeType),
+      mimeType: encoded.mimeType,
+      requestedMimeType: format,
+      formatFallback: encoded.mimeType !== format,
+      originalBytes: file.size,
+      resultBytes: encoded.size,
+      reductionPercent: calculateReductionPercent(file.size, encoded.size),
+      originalWidth: origWidth,
+      originalHeight: origHeight,
+      resultWidth: encoded.width,
+      resultHeight: encoded.height,
+      quality: encoded.quality,
+      mode: mode,
+      targetBytes: targetBytes,
+      reachedTarget: encoded.reachedTarget,
+      scaleStepsUsed: encoded.scaleStepsUsed,
+      attempts: encoded.attempts,
+      inputFormat: inspected.format,
+      animatedInput: Boolean(inspected.animated),
+      isGifInput: inspected.format === 'gif' || isGifFile(file),
+      tonePreset: tonePreset,
+      sharpenStatus: sharpenStatus
+    };
+  }
+
+  async function withImageEncoder(file, options, run) {
     if (!file) {
-      throw new Error('ファイルが指定されていません');
+      var noFileErr = new Error('ファイルが指定されていません');
+      noFileErr.code = 'INPUT_INVALID';
+      throw noFileErr;
     }
     if (typeof file.size === 'number' && file.size <= 0) {
-      throw new Error('ファイルが空のため処理できません');
+      var emptyFileErr = new Error('ファイルが空のため処理できません');
+      emptyFileErr.code = 'INPUT_INVALID';
+      throw emptyFileErr;
     }
     if (typeof file.size === 'number' && file.size > CONSTANTS.MAX_FILE_BYTES) {
-      throw new Error('ファイルサイズが上限（' + formatBytes(CONSTANTS.MAX_FILE_BYTES) + '）を超えています（' + formatBytes(file.size) + '）');
+      var sizeErr = new Error('ファイルサイズが上限（' + formatBytes(CONSTANTS.MAX_FILE_BYTES) + '）を超えています（' + formatBytes(file.size) + '）');
+      sizeErr.code = 'LIMIT_EXCEEDED';
+      throw sizeErr;
     }
     if (typeof document === 'undefined') {
-      throw new Error('ブラウザ環境でのみ実行できます');
+      var envErr = new Error('ブラウザ環境でのみ実行できます');
+      envErr.code = 'ENV_UNSUPPORTED';
+      throw envErr;
     }
 
+    var opts = options || {};
+    var format = opts.format === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+    var tonePreset = normalizeTonePreset(opts.tonePreset);
+    var signal = opts.signal || null;
+    var yieldDuringSharpen = Boolean(opts.yieldDuringSharpen);
+    var onEncodeProgress = typeof opts.onEncodeProgress === 'function' ? opts.onEncodeProgress : null;
+
+    if (tonePreset !== 'none' && !ensureCanvasFilterSupport()) {
+      var unsupportedErr = new Error('このブラウザでは色合いを変更できません。色合いなしで圧縮できます');
+      unsupportedErr.code = 'TONE_UNSUPPORTED';
+      throw unsupportedErr;
+    }
+
+    if (signal && signal.aborted) {
+      throw createAbortError();
+    }
+
+    var inspected = await inspectFile(file, signal);
+    if (signal && signal.aborted) {
+      throw createAbortError();
+    }
+    if (inspected.kind === 'video') {
+      var videoErr = new Error('動画は未対応です');
+      videoErr.code = 'INPUT_VIDEO';
+      throw videoErr;
+    }
+    if (inspected.rejectReason) {
+      var rejErr = new Error(inspected.rejectReason);
+      rejErr.code = 'INPUT_REJECTED';
+      throw rejErr;
+    }
+    if (inspected.kind !== 'image') {
+      var unknownErr = new Error('画像形式を判定できないため処理できません');
+      unknownErr.code = 'INPUT_UNKNOWN';
+      throw unknownErr;
+    }
+
+    var bitmap = null;
+    var canvas = null;
+
+    try {
+      bitmap = await decodeImageBitmap(file, inspected.format, signal);
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
+
+      var origWidth = bitmap ? bitmap.width : 0;
+      var origHeight = bitmap ? bitmap.height : 0;
+      if (!origWidth || !origHeight || origWidth <= 0 || origHeight <= 0) {
+        var dimErr = new Error('画像の寸法を取得できませんでした');
+        dimErr.code = 'DECODE_FAILED';
+        throw dimErr;
+      }
+
+      var postLimitCheck = checkLimits({
+        fileBytes: file.size,
+        width: origWidth,
+        height: origHeight
+      });
+      if (postLimitCheck.exceeded) {
+        var postLimErr = new Error(postLimitCheck.reasons.join(' / '));
+        postLimErr.code = 'LIMIT_EXCEEDED';
+        throw postLimErr;
+      }
+
+      canvas = document.createElement('canvas');
+      var ctx = canvas.getContext('2d');
+      if (!ctx) {
+        var ctxErr = new Error('Canvas の初期化に失敗しました');
+        ctxErr.code = 'CANVAS_INIT_FAILED';
+        throw ctxErr;
+      }
+
+      var lastDrawnState = null;
+
+      async function encodeAt(width, height, quality) {
+        if (signal && signal.aborted) {
+          throw createAbortError();
+        }
+
+        var sharpenStatus = resolveSharpenStatus(tonePreset, width, height);
+        var canReuse = lastDrawnState !== null &&
+          lastDrawnState.width === width &&
+          lastDrawnState.height === height &&
+          lastDrawnState.format === format &&
+          lastDrawnState.tonePreset === tonePreset &&
+          lastDrawnState.sharpenStatus === sharpenStatus;
+
+        if (!canReuse) {
+          lastDrawnState = null;
+          try {
+            // 1. 寸法設定・スムージング high・filter 初期化（色合い指定時のみ）
+            canvas.width = width;
+            canvas.height = height;
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            if (tonePreset !== 'none' && 'filter' in ctx) {
+              try {
+                ctx.filter = 'none';
+              } catch (initFilterErr) {
+                var initWrap = new Error('色合いフィルターの初期化に失敗しました');
+                initWrap.code = 'TONE_FILTER_ERROR';
+                throw initWrap;
+              }
+            }
+
+            // 2. 背景作成（JPEG は白塗り、WebP はクリア。filter なし）
+            if (format === 'image/jpeg') {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, width, height);
+            } else {
+              ctx.clearRect(0, 0, width, height);
+            }
+
+            // 3. 色合い指定時のみ filter を代入・読み戻しして描画し、finally で none に戻す
+            if (tonePreset !== 'none') {
+              if (!('filter' in ctx)) {
+                var noFilterErr = new Error('このブラウザでは色合いを変更できません。色合いなしで圧縮できます');
+                noFilterErr.code = 'TONE_UNSUPPORTED';
+                throw noFilterErr;
+              }
+              var filterStr = buildToneFilter(tonePreset);
+              var filterDrawErr = null;
+              try {
+                try {
+                  ctx.filter = filterStr;
+                } catch (setFilterErr) {
+                  var setWrap = new Error('色合いフィルターの設定に失敗しました');
+                  setWrap.code = 'TONE_FILTER_ERROR';
+                  throw setWrap;
+                }
+                var readback = ctx.filter;
+                if (!matchesExpectedToneFilter(readback, tonePreset)) {
+                  var ignoredErr = new Error('色合いフィルターの適用を確認できませんでした');
+                  ignoredErr.code = 'TONE_FILTER_IGNORED';
+                  throw ignoredErr;
+                }
+                ctx.drawImage(bitmap, 0, 0, width, height);
+              } catch (toneDrawErr) {
+                filterDrawErr = toneDrawErr;
+                throw toneDrawErr;
+              } finally {
+                try {
+                  ctx.filter = 'none';
+                } catch (resetFilterErr) {
+                  if (!filterDrawErr) {
+                    var resetWrap = new Error('色合いフィルターの解除に失敗しました');
+                    resetWrap.code = 'TONE_FILTER_ERROR';
+                    throw resetWrap;
+                  }
+                }
+              }
+            } else {
+              ctx.drawImage(bitmap, 0, 0, width, height);
+            }
+
+            // 4. 「くっきり」シャープ化（条件を満たす場合のみ）
+            if (sharpenStatus === 'applied') {
+              if (signal && signal.aborted) {
+                throw createAbortError();
+              }
+              if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+                var noPixelErr = new Error('画素処理（くっきり）を実行できませんでした');
+                noPixelErr.code = 'SHARPEN_FAILED';
+                throw noPixelErr;
+              }
+              var imageData;
+              try {
+                imageData = ctx.getImageData(0, 0, width, height);
+              } catch (getErr) {
+                var getWrap = new Error('画素データの取得に失敗しました');
+                getWrap.code = 'SHARPEN_FAILED';
+                throw getWrap;
+              }
+              if (!imageData || !imageData.data || imageData.data.length < width * height * 4) {
+                var badDataErr = new Error('画素データの取得に失敗しました');
+                badDataErr.code = 'SHARPEN_FAILED';
+                throw badDataErr;
+              }
+              try {
+                await sharpenRgbaDataAsync(imageData.data, width, height, {
+                  yieldRows: yieldDuringSharpen ? CONSTANTS.SHARPEN_YIELD_ROWS : 0,
+                  signal: signal
+                });
+                if (signal && signal.aborted) {
+                  throw createAbortError();
+                }
+                try {
+                  ctx.putImageData(imageData, 0, 0);
+                } catch (putErr) {
+                  var putWrap = new Error('画素データの書き戻しに失敗しました');
+                  putWrap.code = 'SHARPEN_FAILED';
+                  throw putWrap;
+                }
+              } finally {
+                imageData = null;
+              }
+            }
+
+            lastDrawnState = {
+              width: width,
+              height: height,
+              format: format,
+              tonePreset: tonePreset,
+              sharpenStatus: sharpenStatus
+            };
+          } catch (drawErr) {
+            lastDrawnState = null;
+            if (!drawErr.code && drawErr.name !== 'AbortError') {
+              drawErr.code = 'DRAW_ERROR';
+            }
+            throw drawErr;
+          }
+        }
+
+        if (signal && signal.aborted) {
+          throw createAbortError();
+        }
+
+        // 5. Blob 書き出しと検証
+        var blob;
+        try {
+          blob = await canvasToBlob(canvas, format, quality);
+        } catch (blobErr) {
+          lastDrawnState = null;
+          throw blobErr;
+        }
+
+        if (signal && signal.aborted) {
+          throw createAbortError();
+        }
+
+        if (!blob) {
+          lastDrawnState = null;
+          var nullErr = new Error('画像の書き出しに失敗しました（メモリ不足の可能性があります）');
+          nullErr.code = 'BLOB_NULL';
+          throw nullErr;
+        }
+        if (typeof blob.size !== 'number' || blob.size === 0) {
+          lastDrawnState = null;
+          var emptyErr = new Error('書き出し結果が空（0B）でした');
+          emptyErr.code = 'EMPTY_BLOB';
+          throw emptyErr;
+        }
+        var actualMime = typeof blob.type === 'string' ? blob.type.toLowerCase() : '';
+        if (!actualMime || actualMime !== format) {
+          lastDrawnState = null;
+          var mismatchErr = new Error(
+            '指定した形式で書き出せませんでした。別の形式（JPEG/WebP）で再試行してください（出力形式: ' + (actualMime || '不明') + '）'
+          );
+          mismatchErr.code = 'FORMAT_MISMATCH';
+          throw mismatchErr;
+        }
+
+        if (onEncodeProgress) {
+          onEncodeProgress({
+            width: width,
+            height: height,
+            quality: quality,
+            size: blob.size
+          });
+        }
+
+        return {
+          blob: blob,
+          size: blob.size,
+          width: width,
+          height: height,
+          quality: quality,
+          mimeType: actualMime,
+          sharpenStatus: sharpenStatus
+        };
+      }
+
+      return await run({
+        inspected: inspected,
+        origWidth: origWidth,
+        origHeight: origHeight,
+        encodeAt: encodeAt,
+        format: format,
+        tonePreset: tonePreset
+      });
+    } finally {
+      if (bitmap && typeof bitmap.close === 'function') {
+        try {
+          bitmap.close();
+        } catch (closeErr) {
+          // ignore close errors
+        }
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+  }
+
+  async function compressImage(file, options) {
     var opts = options || {};
     var mode = opts.mode === 'quality' ? 'quality' : 'target';
     var format = opts.format === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
     var maxLongEdge = Number(opts.maxLongEdge) || 0;
+    var tonePreset = normalizeTonePreset(opts.tonePreset);
 
     var targetBytes = null;
     if (mode === 'target') {
@@ -1379,146 +2325,448 @@
       qualityValue = clamp(qPercent / 100, 0.1, 0.95);
     }
 
-    var inspected = await inspectFile(file);
-    if (inspected.kind === 'video') {
-      throw new Error('動画は未対応です');
-    }
-    if (inspected.rejectReason) {
-      throw new Error(inspected.rejectReason);
-    }
-    if (inspected.kind !== 'image') {
-      throw new Error('画像形式を判定できないため処理できません');
-    }
+    return await withImageEncoder(
+      file,
+      {
+        format: format,
+        tonePreset: tonePreset,
+        onEncodeProgress: opts.onProgress
+      },
+      async function (ctxObj) {
+        var initialDims = calculateDimensions(ctxObj.origWidth, ctxObj.origHeight, maxLongEdge);
+        var result;
 
-    var bitmap = await decodeImageBitmap(file, inspected.format);
-    var canvas = document.createElement('canvas');
-
-    try {
-      var origWidth = bitmap.width;
-      var origHeight = bitmap.height;
-      var postLimitCheck = checkLimits({
-        fileBytes: file.size,
-        width: origWidth,
-        height: origHeight
-      });
-      if (postLimitCheck.exceeded) {
-        throw new Error(postLimitCheck.reasons.join(' / '));
-      }
-
-      var initialDims = calculateDimensions(origWidth, origHeight, maxLongEdge);
-      var ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Canvas の初期化に失敗しました');
-      }
-
-      async function encodeAt(width, height, quality) {
-        canvas.width = width;
-        canvas.height = height;
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        if (format === 'image/jpeg') {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, width, height);
+        if (mode === 'quality') {
+          var single = await ctxObj.encodeAt(initialDims.width, initialDims.height, roundQuality(qualityValue));
+          result = {
+            blob: single.blob,
+            size: single.size,
+            width: single.width,
+            height: single.height,
+            quality: single.quality,
+            mimeType: single.mimeType,
+            reachedTarget: true,
+            scaleStepsUsed: 0,
+            attempts: 1
+          };
         } else {
-          ctx.clearRect(0, 0, width, height);
-        }
-
-        ctx.drawImage(bitmap, 0, 0, width, height);
-
-        var blob = await canvasToBlob(canvas, format, quality);
-        if (!blob) {
-          throw new Error('画像の書き出しに失敗しました（メモリ不足の可能性があります）');
-        }
-        if (typeof blob.size !== 'number' || blob.size === 0) {
-          throw new Error('書き出し結果が空（0B）でした');
-        }
-        var actualMime = typeof blob.type === 'string' ? blob.type.toLowerCase() : '';
-        if (!actualMime || actualMime !== format) {
-          var mismatchErr = new Error(
-            '指定した形式で書き出せませんでした。別の形式（JPEG/WebP）で再試行してください（出力形式: ' + (actualMime || '不明') + '）'
-          );
-          mismatchErr.code = 'FORMAT_MISMATCH';
-          throw mismatchErr;
-        }
-
-        if (typeof opts.onProgress === 'function') {
-          opts.onProgress({
-            width: width,
-            height: height,
-            quality: quality,
-            size: blob.size
+          result = await searchTargetSize({
+            targetBytes: targetBytes,
+            initialWidth: initialDims.width,
+            initialHeight: initialDims.height,
+            encodeAt: ctxObj.encodeAt
           });
         }
 
-        return {
-          blob: blob,
-          size: blob.size,
-          width: width,
-          height: height,
-          quality: quality,
-          mimeType: actualMime
-        };
-      }
-
-      var result;
-
-      if (mode === 'quality') {
-        var single = await encodeAt(initialDims.width, initialDims.height, roundQuality(qualityValue));
-        result = {
-          blob: single.blob,
-          size: single.size,
-          width: single.width,
-          height: single.height,
-          quality: single.quality,
-          mimeType: single.mimeType,
-          reachedTarget: true,
-          scaleStepsUsed: 0,
-          attempts: 1
-        };
-      } else {
-        result = await searchTargetSize({
+        return formatCompressionResult({
+          file: file,
+          inspected: ctxObj.inspected,
+          origWidth: ctxObj.origWidth,
+          origHeight: ctxObj.origHeight,
+          format: format,
+          tonePreset: tonePreset,
+          mode: mode,
           targetBytes: targetBytes,
-          initialWidth: initialDims.width,
-          initialHeight: initialDims.height,
-          encodeAt: encodeAt
+          encoded: result
         });
       }
+    );
+  }
 
+  async function compressPatterns(file, options) {
+    var opts = options || {};
+    var signal = opts.signal || null;
+
+    if (signal && signal.aborted) {
       return {
-        blob: result.blob,
-        fileName: buildOutputFileName(file.name, result.mimeType),
-        mimeType: result.mimeType,
-        requestedMimeType: format,
-        formatFallback: result.mimeType !== format,
-        originalBytes: file.size,
-        resultBytes: result.size,
-        reductionPercent: calculateReductionPercent(file.size, result.size),
-        originalWidth: origWidth,
-        originalHeight: origHeight,
-        resultWidth: result.width,
-        resultHeight: result.height,
-        quality: result.quality,
-        mode: mode,
-        targetBytes: targetBytes,
-        reachedTarget: result.reachedTarget,
-        scaleStepsUsed: result.scaleStepsUsed,
-        attempts: result.attempts,
-        inputFormat: inspected.format,
-        animatedInput: Boolean(inspected.animated),
-        isGifInput: inspected.format === 'gif' || isGifFile(file)
+        candidates: [],
+        issues: [],
+        retainedBytes: 0,
+        status: 'cancelled'
       };
-    } finally {
-      if (bitmap && typeof bitmap.close === 'function') {
-        bitmap.close();
-      }
-      canvas.width = 0;
-      canvas.height = 0;
     }
+
+    var maxRetainedBytes = opts.maxRetainedBytes;
+    if (
+      typeof maxRetainedBytes !== 'number' ||
+      !Number.isInteger(maxRetainedBytes) ||
+      maxRetainedBytes <= 0 ||
+      maxRetainedBytes > CONSTANTS.MAX_COMPARE_RETAINED_BYTES
+    ) {
+      return {
+        candidates: [],
+        issues: [{
+          id: null,
+          code: 'INVALID_RETAIN_BUDGET',
+          message: '比較用の保持容量上限が不正です（1〜50,000,000 B の整数を指定してください）'
+        }],
+        retainedBytes: 0,
+        status: 'failed'
+      };
+    }
+
+    var mode = opts.mode === 'quality' ? 'quality' : 'target';
+    var format = opts.format === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+    var maxLongEdge = Number(opts.maxLongEdge) || 0;
+    var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+
+    var tonePreset;
+    try {
+      tonePreset = normalizeTonePreset(opts.tonePreset);
+    } catch (toneErr) {
+      return {
+        candidates: [],
+        issues: [{
+          id: null,
+          code: toneErr.code || 'INVALID_TONE_PRESET',
+          message: toneErr.message
+        }],
+        retainedBytes: 0,
+        status: 'failed'
+      };
+    }
+
+    var targetBytes = null;
+    if (mode === 'target') {
+      try {
+        targetBytes = mbToBytes(opts.targetMB);
+      } catch (targetErr) {
+        return {
+          candidates: [],
+          issues: [{
+            id: null,
+            code: 'INVALID_TARGET',
+            message: targetErr && targetErr.message ? targetErr.message : '目標サイズが不正です'
+          }],
+          retainedBytes: 0,
+          status: 'failed'
+        };
+      }
+    }
+
+    var displaySpecs = buildPatternSpecs({
+      mode: mode,
+      targetMB: opts.targetMB,
+      maxLongEdge: maxLongEdge,
+      format: format,
+      tonePreset: tonePreset
+    });
+
+    var specById = Object.create(null);
+    for (var s = 0; s < displaySpecs.length; s += 1) {
+      specById[displaySpecs[s].id] = displaySpecs[s];
+    }
+
+    var execSpecs = [];
+    for (var e = 0; e < PATTERN_EXECUTION_ORDER.length; e += 1) {
+      var execId = PATTERN_EXECUTION_ORDER[e];
+      if (specById[execId]) {
+        execSpecs.push(specById[execId]);
+      }
+    }
+
+    var retainedByKey = Object.create(null);
+    var candidates = [];
+    var issues = [];
+    var retainedBytes = 0;
+
+    function notifyProgress(id, index, total, attempt) {
+      if (onProgress) {
+        onProgress({
+          id: id,
+          index: index,
+          total: total,
+          attempt: attempt
+        });
+      }
+    }
+
+    function isAbortError(err) {
+      return Boolean(
+        (signal && signal.aborted) ||
+        (err && (err.name === 'AbortError' || err.code === 'ABORTED'))
+      );
+    }
+
+    try {
+      await withImageEncoder(
+        file,
+        {
+          format: format,
+          tonePreset: tonePreset,
+          signal: signal,
+          yieldDuringSharpen: true
+        },
+        async function (ctxObj) {
+          var totalSpecs = execSpecs.length;
+
+          for (var i = 0; i < totalSpecs; i += 1) {
+            await yieldToEventLoop();
+            if (signal && signal.aborted) {
+              throw createAbortError();
+            }
+
+            var spec = execSpecs[i];
+            var execIndex = i + 1;
+            var specDims = calculateDimensions(ctxObj.origWidth, ctxObj.origHeight, spec.maxLongEdge);
+
+            if (spec.mode === 'target') {
+              var attemptNum = 0;
+              try {
+                var searchResult = await searchTargetSize({
+                  targetBytes: targetBytes,
+                  initialWidth: specDims.width,
+                  initialHeight: specDims.height,
+                  options: { signal: signal },
+                  encodeAt: async function (w, h, q) {
+                    if (signal && signal.aborted) {
+                      throw createAbortError();
+                    }
+                    attemptNum += 1;
+                    notifyProgress(spec.id, execIndex, totalSpecs, attemptNum);
+                    var encoded = await ctxObj.encodeAt(w, h, q);
+                    if (retainedBytes + encoded.size > maxRetainedBytes) {
+                      return {
+                        blob: null,
+                        size: encoded.size,
+                        width: encoded.width,
+                        height: encoded.height,
+                        quality: encoded.quality,
+                        mimeType: encoded.mimeType,
+                        notRetainable: true
+                      };
+                    }
+                    return encoded;
+                  }
+                });
+
+                if (signal && signal.aborted) {
+                  throw createAbortError();
+                }
+
+                if (searchResult.notRetainable || !searchResult.blob || retainedBytes + searchResult.blob.size > maxRetainedBytes) {
+                  issues.push({
+                    id: spec.id,
+                    code: 'RETAIN_LIMIT',
+                    message: '比較用の容量上限で保持できません。単独で処理してください'
+                  });
+                  continue;
+                }
+
+                var targetFormatted = formatCompressionResult({
+                  file: file,
+                  inspected: ctxObj.inspected,
+                  origWidth: ctxObj.origWidth,
+                  origHeight: ctxObj.origHeight,
+                  format: format,
+                  tonePreset: tonePreset,
+                  mode: 'target',
+                  targetBytes: targetBytes,
+                  encoded: searchResult
+                });
+
+                var tKey = makePatternDedupKey(
+                  targetFormatted.resultWidth,
+                  targetFormatted.resultHeight,
+                  targetFormatted.quality,
+                  targetFormatted.mimeType,
+                  targetFormatted.tonePreset,
+                  targetFormatted.sharpenStatus
+                );
+
+                var targetCand = {
+                  ids: [spec.id],
+                  settings: spec.settings,
+                  result: targetFormatted
+                };
+                retainedByKey[tKey] = targetCand;
+                candidates.push(targetCand);
+                retainedBytes += targetFormatted.blob.size;
+              } catch (targetRunErr) {
+                if (isAbortError(targetRunErr)) {
+                  throw createAbortError();
+                }
+                var tCode = targetRunErr && targetRunErr.code ? targetRunErr.code : 'ENCODE_ERROR';
+                var tMsg = targetRunErr && targetRunErr.message ? targetRunErr.message : '目標サイズの圧縮に失敗しました';
+
+                if (tCode === 'EMPTY_BLOB') {
+                  issues.push({ id: spec.id, code: tCode, message: tMsg });
+                  continue;
+                }
+
+                issues.push({ id: spec.id, code: tCode, message: tMsg });
+                for (var remT = i + 1; remT < totalSpecs; remT += 1) {
+                  issues.push({
+                    id: execSpecs[remT].id,
+                    code: 'STOPPED_AFTER_ERROR',
+                    message: '前の候補でエラーが発生したため停止しました（' + tMsg + '）'
+                  });
+                }
+                break;
+              }
+            } else {
+              var fixedQ = roundQuality(spec.quality);
+              var fixedSharpen = resolveSharpenStatus(tonePreset, specDims.width, specDims.height);
+              var dedupKey = makePatternDedupKey(
+                specDims.width,
+                specDims.height,
+                fixedQ,
+                format,
+                tonePreset,
+                fixedSharpen
+              );
+
+              if (retainedByKey[dedupKey]) {
+                notifyProgress(spec.id, execIndex, totalSpecs, 0);
+                if (retainedByKey[dedupKey].ids.indexOf(spec.id) === -1) {
+                  retainedByKey[dedupKey].ids.push(spec.id);
+                }
+                continue;
+              }
+
+              notifyProgress(spec.id, execIndex, totalSpecs, 1);
+
+              try {
+                var single = await ctxObj.encodeAt(specDims.width, specDims.height, fixedQ);
+                if (signal && signal.aborted) {
+                  throw createAbortError();
+                }
+
+                if (retainedBytes + single.blob.size > maxRetainedBytes) {
+                  single = null;
+                  issues.push({
+                    id: spec.id,
+                    code: 'RETAIN_LIMIT',
+                    message: '比較用の容量上限で保持できません。単独で処理してください'
+                  });
+                  continue;
+                }
+
+                var fixedFormatted = formatCompressionResult({
+                  file: file,
+                  inspected: ctxObj.inspected,
+                  origWidth: ctxObj.origWidth,
+                  origHeight: ctxObj.origHeight,
+                  format: format,
+                  tonePreset: tonePreset,
+                  mode: 'quality',
+                  targetBytes: null,
+                  encoded: {
+                    blob: single.blob,
+                    size: single.size,
+                    width: single.width,
+                    height: single.height,
+                    quality: single.quality,
+                    mimeType: single.mimeType,
+                    reachedTarget: true,
+                    scaleStepsUsed: 0,
+                    attempts: 1
+                  }
+                });
+
+                var fixedCand = {
+                  ids: [spec.id],
+                  settings: spec.settings,
+                  result: fixedFormatted
+                };
+                retainedByKey[dedupKey] = fixedCand;
+                candidates.push(fixedCand);
+                retainedBytes += fixedFormatted.blob.size;
+              } catch (fixedRunErr) {
+                if (isAbortError(fixedRunErr)) {
+                  throw createAbortError();
+                }
+                var fCode = fixedRunErr && fixedRunErr.code ? fixedRunErr.code : 'ENCODE_ERROR';
+                var fMsg = fixedRunErr && fixedRunErr.message ? fixedRunErr.message : '圧縮に失敗しました';
+
+                if (fCode === 'EMPTY_BLOB') {
+                  issues.push({ id: spec.id, code: fCode, message: fMsg });
+                  continue;
+                }
+
+                issues.push({ id: spec.id, code: fCode, message: fMsg });
+                for (var remF = i + 1; remF < totalSpecs; remF += 1) {
+                  issues.push({
+                    id: execSpecs[remF].id,
+                    code: 'STOPPED_AFTER_ERROR',
+                    message: '前の候補でエラーが発生したため停止しました（' + fMsg + '）'
+                  });
+                }
+                break;
+              }
+            }
+          }
+        }
+      );
+    } catch (outerErr) {
+      if (isAbortError(outerErr)) {
+        candidates = [];
+        issues = [];
+        retainedByKey = Object.create(null);
+        return {
+          candidates: [],
+          issues: [],
+          retainedBytes: 0,
+          status: 'cancelled'
+        };
+      }
+      candidates = [];
+      retainedByKey = Object.create(null);
+      return {
+        candidates: [],
+        issues: [{
+          id: null,
+          code: outerErr && outerErr.code ? outerErr.code : 'SETUP_ERROR',
+          message: outerErr && outerErr.message ? outerErr.message : '画像の準備中にエラーが発生しました'
+        }],
+        retainedBytes: 0,
+        status: 'failed'
+      };
+    }
+
+    if (signal && signal.aborted) {
+      return {
+        candidates: [],
+        issues: [],
+        retainedBytes: 0,
+        status: 'cancelled'
+      };
+    }
+
+    // 返却時に表の表示順へ戻す
+    for (var c = 0; c < candidates.length; c += 1) {
+      candidates[c].ids.sort(function (a, b) {
+        return PATTERN_DISPLAY_ORDER.indexOf(a) - PATTERN_DISPLAY_ORDER.indexOf(b);
+      });
+    }
+    candidates.sort(function (a, b) {
+      return PATTERN_DISPLAY_ORDER.indexOf(a.ids[0]) - PATTERN_DISPLAY_ORDER.indexOf(b.ids[0]);
+    });
+
+    var status;
+    if (candidates.length === 0) {
+      status = 'failed';
+    } else if (issues.length === 0) {
+      status = 'complete';
+    } else {
+      status = 'partial';
+    }
+
+    return {
+      candidates: candidates,
+      issues: issues,
+      retainedBytes: retainedBytes,
+      status: status
+    };
   }
 
   var api = {
     CONSTANTS: CONSTANTS,
+    TONE_PRESETS: TONE_PRESETS,
+    TONE_PRESET_ORDER: TONE_PRESET_ORDER,
+    PATTERN_DEFINITIONS: PATTERN_DEFINITIONS,
+    PATTERN_DISPLAY_ORDER: PATTERN_DISPLAY_ORDER,
+    PATTERN_EXECUTION_ORDER: PATTERN_EXECUTION_ORDER,
     mbToBytes: mbToBytes,
     calculateDimensions: calculateDimensions,
     buildOutputFileName: buildOutputFileName,
@@ -1533,8 +2781,15 @@
     inspectFile: inspectFile,
     makeThumbnail: makeThumbnail,
     checkLimits: checkLimits,
+    normalizeTonePreset: normalizeTonePreset,
+    buildToneFilter: buildToneFilter,
+    detectCanvasFilterSupport: detectCanvasFilterSupport,
+    resolveSharpenStatus: resolveSharpenStatus,
+    sharpenRgbaData: sharpenRgbaData,
+    buildPatternSpecs: buildPatternSpecs,
     searchTargetSize: searchTargetSize,
-    compressImage: compressImage
+    compressImage: compressImage,
+    compressPatterns: compressPatterns
   };
 
   if (typeof module === 'object' && module.exports) {

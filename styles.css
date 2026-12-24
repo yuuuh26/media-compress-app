@@ -153,6 +153,11 @@ select {
   border-bottom-color: #5eead4;
 }
 
+.tab-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .main-container {
   max-width: 640px;
   margin: 0 auto;
@@ -232,6 +237,11 @@ select {
   margin: 6px 0 0;
   font-size: 0.78rem;
   color: var(--muted);
+}
+
+.field-hint-warn {
+  color: var(--warn);
+  font-weight: 600;
 }
 
 .conversion-notice {
@@ -376,6 +386,23 @@ select {
   flex-direction: column;
   gap: 8px;
   margin-bottom: 14px;
+}
+
+.action-primary-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@media (min-width: 360px) {
+  .action-primary-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.compare-hint,
+.compare-pre-notice {
+  margin: 0;
 }
 
 .action-subrow {
@@ -686,6 +713,11 @@ select {
 
 .compare-strip-single {
   grid-template-columns: 1fr;
+}
+
+.compare-strip.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .compare-pane {
@@ -1006,4 +1038,199 @@ select {
 }
 .app-info .app-credit {
   padding: 10px 0 0;
+}
+
+/* 圧縮パターン比較 (v2.0) */
+.comparison-section {
+  border-color: var(--accent);
+}
+
+.comparison-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.comparison-header-text {
+  min-width: 0;
+}
+
+.comparison-header .section-title {
+  margin-bottom: 4px;
+}
+
+.comparison-status-text {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.comparison-header-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.comparison-original-box {
+  margin-bottom: 10px;
+}
+
+.comparison-original-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.comparison-original-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.comparison-original-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  word-break: break-all;
+}
+
+.comparison-original-meta {
+  margin: 3px 0 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.comparison-issues {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  margin-bottom: 10px;
+}
+
+.comparison-issues-title {
+  margin: 0 0 4px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.comparison-issue-line {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
+.comparison-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 360px) {
+  .comparison-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.comparison-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.comparison-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.comparison-card-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.comparison-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.comparison-card-thumb {
+  width: 100%;
+  height: 120px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.comparison-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.comparison-card-size {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.comparison-card-meta {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.comparison-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.comparison-card-actions .btn {
+  flex: 1 1 88px;
+}
+
+.preview-pattern-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.preview-pattern-counter {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.preview-notice {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.preview-pattern-actions {
+  display: flex;
+  justify-content: flex-end;
 }

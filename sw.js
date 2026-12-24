@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'media-compress-v1.5';
+const CACHE_NAME = 'media-compress-v2.1';
 const OWN_CACHE_NAME_RE = /^media-compress-v[0-9]+(\.[0-9]+)?$/;
 
 const PRECACHE_ASSETS = [

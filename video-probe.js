@@ -31,7 +31,7 @@
     }
   ];
 
-  var MUXER_NOTICE = 'WebCodecs には MP4/WebM の muxer が含まれないため、v1 では動画圧縮を行いません。';
+  var MUXER_NOTICE = 'WebCodecs には MP4/WebM の muxer が含まれないため、現在は動画圧縮を行いません。';
   var PROBE_LIMITATION_NOTICE = 'この結果は設定への対応照会です。実際の変換成功や処理速度は確認していません。';
   var NO_WEBCODECS_MESSAGE = 'このブラウザでは WebCodecs が使えません';
 
