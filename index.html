@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="端末内完結で画像を小さく圧縮するスマホ向けPWA">
+  <meta name="robots" content="noindex, nofollow">
+  <title>メディア圧縮</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon.svg" alt="" width="36" height="36">
+        <div class="brand-text">
+          <h1 class="app-title">メディア圧縮</h1>
+          <p class="app-subtitle">端末内完結・外部送信なし</p>
+        </div>
+      </div>
+
+      <nav class="tab-bar" role="tablist" aria-label="メディア種別">
+        <button id="tabImageBtn" class="tab-btn is-active" type="button" role="tab" aria-selected="true" aria-controls="imagePanel">
+          画像
+        </button>
+        <button id="tabVideoBtn" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="videoPanel">
+          動画
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <section id="imagePanel" class="tab-panel" role="tabpanel" aria-labelledby="tabImageBtn">
+      <section class="card upload-card">
+        <label class="file-picker-btn" for="fileInput">
+          <span class="file-picker-title">画像を選ぶ（複数選択可）</span>
+          <span class="file-picker-sub">JPEG / PNG / WebP / GIF 対応・元ファイルは上書きしません</span>
+        </label>
+        <input id="fileInput" class="sr-only" type="file" accept="image/*" multiple>
+      </section>
+
+      <section class="card settings-card" aria-label="圧縮設定">
+        <h2 class="section-title">圧縮設定</h2>
+
+        <div class="setting-group">
+          <span class="field-label">圧縮モード</span>
+          <div class="segmented-control">
+            <label class="segment-option">
+              <input id="modeTarget" type="radio" name="compressMode" value="target" checked>
+              <span>目標サイズ (MB)</span>
+            </label>
+            <label class="segment-option">
+              <input id="modeQuality" type="radio" name="compressMode" value="quality">
+              <span>品質指定 (%)</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="targetSection" class="setting-group">
+          <label class="field-label" for="targetMbInput">目標サイズ（以下を目指す）</label>
+          <div class="preset-row" role="group" aria-label="目標サイズプリセット">
+            <button type="button" class="preset-btn" data-preset-mb="0.5">0.5 MB</button>
+            <button type="button" class="preset-btn is-selected" data-preset-mb="1">1 MB</button>
+            <button type="button" class="preset-btn" data-preset-mb="3">3 MB</button>
+            <button type="button" class="preset-btn" data-preset-mb="5">5 MB</button>
+            <button type="button" class="preset-btn" data-preset-mb="10">10 MB</button>
+          </div>
+          <div class="number-input-row">
+            <input id="targetMbInput" class="number-input" type="number" min="0.05" max="100" step="0.1" value="1" inputmode="decimal">
+            <span class="unit-label">MB</span>
+          </div>
+          <p class="field-hint">品質を自動調整し、収まらない場合は解像度も段階的に縮小します。</p>
+        </div>
+
+        <div id="qualitySection" class="setting-group" hidden>
+          <div class="slider-header">
+            <label class="field-label" for="qualityRange">画質（品質）</label>
+            <output id="qualityValueLabel" class="slider-value" for="qualityRange">80%</output>
+          </div>
+          <input id="qualityRange" class="range-input" type="range" min="10" max="95" step="1" value="80">
+          <div class="slider-scale">
+            <span>10%（小容量）</span>
+            <span>95%（高画質）</span>
+          </div>
+        </div>
+
+        <div class="setting-row-2col">
+          <div class="setting-group">
+            <span class="field-label">出力形式</span>
+            <div class="segmented-control compact">
+              <label class="segment-option">
+                <input type="radio" name="outputFormat" value="image/webp" checked>
+                <span>WebP</span>
+              </label>
+              <label class="segment-option">
+                <input type="radio" name="outputFormat" value="image/jpeg">
+                <span>JPEG</span>
+              </label>
+            </div>
+            <p class="field-hint">JPEG変換時、透過部分は白背景になります。</p>
+          </div>
+
+          <div class="setting-group">
+            <label class="field-label" for="maxLongEdgeSelect">最大長辺（リサイズ）</label>
+            <select id="maxLongEdgeSelect" class="select-input">
+              <option value="0" selected>なし（元のまま）</option>
+              <option value="3840">3840 px</option>
+              <option value="2560">2560 px</option>
+              <option value="1920">1920 px</option>
+              <option value="1280">1280 px</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <div class="action-bar">
+        <button id="startBtn" class="btn btn-primary btn-lg" type="button" disabled>処理を開始</button>
+        <div class="action-subrow">
+          <button id="saveAllBtn" class="btn btn-secondary" type="button" hidden disabled>まとめて保存</button>
+          <button id="clearAllBtn" class="btn btn-ghost" type="button" disabled>一覧をクリア</button>
+        </div>
+      </div>
+
+      <div id="noticeBanner" class="notice-banner notice-info" role="status" aria-live="polite" hidden>
+        <span id="noticeText" class="notice-text"></span>
+        <button id="noticeCloseBtn" class="notice-close" type="button" aria-label="通知を閉じる">×</button>
+      </div>
+
+      <section class="queue-section" aria-label="処理キュー">
+        <div class="queue-section-header">
+          <h2 class="section-title">処理キュー</h2>
+          <p id="queueSummary" class="queue-summary"></p>
+        </div>
+        <div id="queueList" class="queue-list"></div>
+      </section>
+    </section>
+
+    <section id="videoPanel" class="tab-panel" role="tabpanel" aria-labelledby="tabVideoBtn" hidden>
+      <section class="card video-stub-card">
+        <h2 class="section-title">動画圧縮は今後対応予定です</h2>
+        <p class="video-desc">
+          現在のバージョン（v1）は画像圧縮のみに対応しています。WebCodecs には MP4/WebM の muxer が含まれないため、v1 では動画圧縮を行いません。
+        </p>
+        <p class="video-desc">
+          下にこの端末のブラウザで動画エンコード API がどこまで利用できるかの実測結果を表示します。今後の対応方式（ネイティブ化など）を判断する材料として使用します。
+        </p>
+      </section>
+
+      <section class="card video-probe-card">
+        <div class="probe-card-header">
+          <h2 class="section-title">この端末の対応状況（実測）</h2>
+          <button id="reprobeBtn" class="btn btn-ghost btn-sm" type="button">再確認</button>
+        </div>
+        <div id="videoProbeResult" class="video-probe-result" aria-live="polite"></div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="app-info" aria-label="アプリ情報">
+    <div class="app-info-row">
+      <span class="app-info-label">このアプリのアドレス</span>
+      <span id="appUrlText" class="app-url-text">（公開後に表示されます）</span>
+      <button id="copyAppUrlBtn" class="btn btn-ghost btn-sm" type="button">コピー</button>
+      <span id="copyAppUrlFeedback" class="copy-feedback" aria-live="polite"></span>
+    </div>
+    <p class="app-credit">v1.0 ・ Made by YUU</p>
+  </footer>
+
+  <div id="previewModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="previewTitle" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="previewTitle" class="modal-title">プレビュー比較</h2>
+          <p id="previewMeta" class="modal-meta"></p>
+        </div>
+        <button id="previewCloseBtn" class="btn btn-ghost btn-sm" type="button">閉じる</button>
+      </div>
+      <div class="preview-mode-bar" role="group" aria-label="比較表示モード">
+        <button type="button" class="preview-mode-btn is-active" data-preview-mode="split">並べて表示</button>
+        <button type="button" class="preview-mode-btn" data-preview-mode="before">圧縮前</button>
+        <button type="button" class="preview-mode-btn" data-preview-mode="after">圧縮後</button>
+      </div>
+      <div id="previewStage" class="preview-stage"></div>
+    </div>
+  </div>
+
+  <script src="image-compress.js"></script>
+  <script src="video-probe.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
